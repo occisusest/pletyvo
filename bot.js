@@ -15,14 +15,23 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
+// Глобальний перехоплювач помилок Telegraf, щоб бот ніколи не падав через блокування (403)
+bot.catch((err, ctx) => {
+  console.error(`Помилка Telegraf для ${ctx.updateType}:`, err.message);
+});
+
 // 1. Команда /start у боті
-bot.start((ctx) => {
-  ctx.reply(
-    'Вітаємо у PLETYVO! Усе переплетено.\nНатисніть кнопку нижче, щоб відкрити каталог локальних брендів та послуг:',
-    Markup.inlineKeyboard([
-      [Markup.button.webApp('Відкрити PLETYVO', 'https://pletyvo.vercel.app')]
-    ])
-  );
+bot.start(async (ctx) => {
+  try {
+    await ctx.reply(
+      'Вітаємо у PLETYVO! Усе переплетено.\nНатисніть кнопку нижче, щоб відкрити каталог локальних брендів та послуг:',
+      Markup.inlineKeyboard([
+        [Markup.button.webApp('Відкрити PLETYVO', 'https://pletyvo.vercel.app')]
+      ])
+    );
+  } catch (err) {
+    console.error('Не вдалося надіслати привітання (можливо, користувач заблокував бота):', err.message);
+  }
 });
 
 // 2. Ендпоінт для сповіщення адміна про нову картку бізнесу
