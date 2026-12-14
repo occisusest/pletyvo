@@ -1,4 +1,7 @@
 require('dotenv').config();
+const dns = require('dns');
+dns.setDefaultResultOrder('ipv4first');
+
 const { Telegraf, Markup } = require('telegraf');
 const { createClient } = require('@supabase/supabase-js');
 const express = require('express');
@@ -166,3 +169,13 @@ bot.on('successful_payment', async (ctx) => {
     );
   }
 });
+
+// 6. Запуск сервера та бота
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+  console.log(`Бот та API сервера PLETYVO запущені на порту ${PORT}!`);
+  bot.launch().catch((err) => console.error('Помилка запуску polling:', err));
+});
+
+process.once('SIGINT', () => bot.stop('SIGINT'));
+process.once('SIGTERM', () => bot.stop('SIGTERM'));
