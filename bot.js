@@ -75,26 +75,24 @@ bot.action(/^delete_(.+)$/, async (ctx) => {
 
 // 4. Генерація інвойсу на оплату в Telegram Stars (XTR)
 app.post('/api/create-stars-invoice', async (req, res) => {
-  const { businessId, businessTitle, userId, type, days = 1 } = req.body;
+  const { businessId, userId, type, days = 1 } = req.body;
   
-  const isPromo = type === 'top' || type === 'promo';
-  const validDays = Math.max(1, Math.min(365, Number(days) || 1));
+  const isTop = type === 'top' || type === 'promo';
+  const validDays = Math.max(1, Number(days) || 1);
+  const title = isTop ? `Підняття в ТОП на ${validDays} дн.` : 'Верифікація картки';
+  const description = isTop 
+    ? `Ваша картка відображатиметься першою у каталозі PLETYVO протягом ${validDays} дн.` 
+    : 'Перевірка проєкту/бренду модератором та отримання знаку якості.';
+  const starsAmount = isTop ? validDays * 15 : 100;
 
-  const title = isPromo 
-    ? `Підняття в ТОП на ${validDays} дн.` 
-    : 'Заявка на верифікацію бізнесу';
-  const description = isPromo 
-    ? `Картка «${businessTitle || ''}» відображатиметься першою у каталозі PLETYVO протягом ${validDays} дн.` 
-    : 'Перевірка бізнесу модератором та отримання знаку якості.';
-  
-  // 15 зірок за кожен день ТОПу або 100 зірок за верифікацію
-  const starsAmount = isPromo ? validDays * 15 : 100;
+  // Компактний payload до 128 байт (формат: тип|businessId|days|userId)
+  const shortPayload = `${isTop ? 'top' : 'verify'}|${businessId}|${validDays}|${userId || ''}`.slice(0, 128);
 
   try {
     const invoiceLink = await bot.telegram.createInvoiceLink({
       title,
       description,
-      payload: JSON.stringify({ businessId, userId, type: isPromo ? 'top' : 'verify', days: validDays, starsAmount }),
+      payload: shortPayload,
       provider_token: '',
       currency: 'XTR',
       prices: [{ label: title, amount: starsAmount }]
@@ -102,6 +100,7 @@ app.post('/api/create-stars-invoice', async (req, res) => {
 
     res.json({ invoiceLink });
   } catch (err) {
+    console.error('Помилка createInvoiceLink:', err);
     res.status(500).json({ error: err.message });
   }
 });
@@ -111,46 +110,56 @@ bot.on('pre_checkout_query', (ctx) => ctx.answerPreCheckoutQuery(true));
 
 bot.on('successful_payment', async (ctx) => {
   const payment = ctx.message.successful_payment;
-  const payload = JSON.parse(payment.invoice_payload);
+  const rawPayload = payment.invoice_payload;
+
+  let type, businessId, days, userId;
+  if (rawPayload.startsWith('{')) {
+    const parsed = JSON.parse(rawPayload);
+    type = parsed.type;
+    businessId = parsed.businessId;
+    days = parsed.days || 7;
+    userId = parsed.userId;
+  } else {
+    [type, businessId, days, userId] = rawPayload.split('|');
+  }
+
+  const validDays = Math.max(1, Number(days) || 1);
+  const starsAmount = payment.total_amount;
 
   await supabase.from('payments').insert([{
-    user_id: payload.userId || null,
-    business_id: payload.businessId,
-    type: payload.type === 'top' ? 'promo' : 'verification',
-    stars_amount: payload.starsAmount,
+    user_id: userId || null,
+    business_id: businessId,
+    type: type === 'top' ? 'promo' : 'verification',
+    stars_amount: starsAmount,
     telegram_payment_charge_id: payment.telegram_payment_charge_id
   }]);
 
-  if (payload.type === 'top') {
-    // Перевіряємо, чи вже є активний ТОП, щоб продовжити його, а не обнулити
+  if (type === 'top' || type === 'promo') {
     const { data: currentBiz } = await supabase
       .from('businesses')
       .select('promoted_until')
-      .eq('id', payload.businessId)
+      .eq('id', businessId)
       .single();
 
-    const now = Date.now();
-    const existingEnd = currentBiz?.promoted_until ? new Date(currentBiz.promoted_until).getTime() : 0;
-    const baseTime = existingEnd > now ? existingEnd : now;
-    const newPromotedUntil = new Date(baseTime + payload.days * 24 * 60 * 60 * 1000).toISOString();
+    const baseTime = currentBiz?.promoted_until && new Date(currentBiz.promoted_until) > new Date()
+      ? new Date(currentBiz.promoted_until).getTime()
+      : Date.now();
 
-    await supabase
-      .from('businesses')
-      .update({ promoted_until: newPromotedUntil })
-      .eq('id', payload.businessId);
+    const newPromotedUntil = new Date(baseTime + validDays * 24 * 60 * 60 * 1000).toISOString();
 
-    await ctx.reply(`✨ Оплата (${payload.starsAmount} ⭐) пройшла! Вашу картку піднято в ТОП на ${payload.days} дн.`);
-  } else if (payload.type === 'verify') {
-    await ctx.reply('📩 Оплата заявки на верифікацію отримана! Модератор перевірить ваш бізнес найближчим часом.');
+    await supabase.from('businesses').update({ promoted_until: newPromotedUntil }).eq('id', businessId);
+    await ctx.reply(`✨ Оплата пройшла успішно! Вашу картку піднято в ТОП на ${validDays} дн.`);
+  } else if (type === 'verify' || type === 'verification') {
+    await ctx.reply('📩 Оплата заявки на верифікацію отримана! Модератор перевірить вашу картку найближчим часом.');
     await bot.telegram.sendMessage(
       ADMIN_ID,
-      `⭐️ <b>Оплачена заявка на верифікацію (100 ⭐)!</b>\nID бізнесу: <code>${payload.businessId}</code>`,
+      `⭐️ <b>Оплачена заявка на верифікацію!</b>\nID картки: <code>${businessId}</code>`,
       {
         parse_mode: 'HTML',
         ...Markup.inlineKeyboard([
           [
-            Markup.button.callback('✅ Підтвердити галочку', `verify_${payload.businessId}`),
-            Markup.button.callback('🗑 Відхилити і видалити', `delete_${payload.businessId}`)
+            Markup.button.callback('✅ Підтвердити галочку', `verify_${businessId}`),
+            Markup.button.callback('🗑 Відхилити і видалити', `delete_${businessId}`)
           ]
         ])
       }
