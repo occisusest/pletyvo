@@ -75,22 +75,28 @@ bot.action(/^delete_(.+)$/, async (ctx) => {
 
 // 4. Генерація інвойсу на оплату в Telegram Stars (XTR)
 app.post('/api/create-stars-invoice', async (req, res) => {
-  const { businessId, userId, type } = req.body; // type: 'promo' (ТОП на 7 днів) або 'verification' (Заявка на галочку)
+  const { businessId, businessTitle, userId, type, days = 1 } = req.body;
   
-  const isPromo = type === 'promo';
-  const title = isPromo ? 'Підняття в ТОП на 7 днів' : 'Заявка на верифікацію бізнесу';
+  const isPromo = type === 'top' || type === 'promo';
+  const validDays = Math.max(1, Math.min(365, Number(days) || 1));
+
+  const title = isPromo 
+    ? `Підняття в ТОП на ${validDays} дн.` 
+    : 'Заявка на верифікацію бізнесу';
   const description = isPromo 
-    ? 'Ваша картка відображатиметься першою у каталозі PLETYVO протягом 7 днів.' 
+    ? `Картка «${businessTitle || ''}» відображатиметься першою у каталозі PLETYVO протягом ${validDays} дн.` 
     : 'Перевірка бізнесу модератором та отримання знаку якості.';
-  const starsAmount = isPromo ? 50 : 100; // Кількість зірок
+  
+  // 15 зірок за кожен день ТОПу або 100 зірок за верифікацію
+  const starsAmount = isPromo ? validDays * 15 : 100;
 
   try {
     const invoiceLink = await bot.telegram.createInvoiceLink({
       title,
       description,
-      payload: JSON.stringify({ businessId, userId, type, starsAmount }),
-      provider_token: '', // Для Telegram Stars залишається порожнім рядком!
-      currency: 'XTR',    // Валюта Telegram Stars
+      payload: JSON.stringify({ businessId, userId, type: isPromo ? 'top' : 'verify', days: validDays, starsAmount }),
+      provider_token: '',
+      currency: 'XTR',
       prices: [{ label: title, amount: starsAmount }]
     });
 
@@ -107,24 +113,38 @@ bot.on('successful_payment', async (ctx) => {
   const payment = ctx.message.successful_payment;
   const payload = JSON.parse(payment.invoice_payload);
 
-  // Записуємо платіж у базу
   await supabase.from('payments').insert([{
-    user_id: payload.userId,
+    user_id: payload.userId || null,
     business_id: payload.businessId,
-    type: payload.type,
+    type: payload.type === 'top' ? 'promo' : 'verification',
     stars_amount: payload.starsAmount,
     telegram_payment_charge_id: payment.telegram_payment_charge_id
   }]);
 
-  if (payload.type === 'promo') {
-    const sevenDaysLater = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-    await supabase.from('businesses').update({ promoted_until: sevenDaysLater }).eq('id', payload.businessId);
-    await ctx.reply('✨ Оплата пройшла успішно! Вашу картку піднято в ТОП на 7 днів.');
-  } else if (payload.type === 'verification') {
+  if (payload.type === 'top') {
+    // Перевіряємо, чи вже є активний ТОП, щоб продовжити його, а не обнулити
+    const { data: currentBiz } = await supabase
+      .from('businesses')
+      .select('promoted_until')
+      .eq('id', payload.businessId)
+      .single();
+
+    const now = Date.now();
+    const existingEnd = currentBiz?.promoted_until ? new Date(currentBiz.promoted_until).getTime() : 0;
+    const baseTime = existingEnd > now ? existingEnd : now;
+    const newPromotedUntil = new Date(baseTime + payload.days * 24 * 60 * 60 * 1000).toISOString();
+
+    await supabase
+      .from('businesses')
+      .update({ promoted_until: newPromotedUntil })
+      .eq('id', payload.businessId);
+
+    await ctx.reply(`✨ Оплата (${payload.starsAmount} ⭐) пройшла! Вашу картку піднято в ТОП на ${payload.days} дн.`);
+  } else if (payload.type === 'verify') {
     await ctx.reply('📩 Оплата заявки на верифікацію отримана! Модератор перевірить ваш бізнес найближчим часом.');
     await bot.telegram.sendMessage(
       ADMIN_ID,
-      `⭐️ <b>Оплачена заявка на верифікацію!</b>\nID бізнесу: <code>${payload.businessId}</code>`,
+      `⭐️ <b>Оплачена заявка на верифікацію (100 ⭐)!</b>\nID бізнесу: <code>${payload.businessId}</code>`,
       {
         parse_mode: 'HTML',
         ...Markup.inlineKeyboard([
@@ -136,9 +156,4 @@ bot.on('successful_payment', async (ctx) => {
       }
     );
   }
-});
-
-bot.launch();
-app.listen(process.env.PORT || 3001, () => {
-  console.log('Бот та API сервера PLETYVO запущені!');
 });
