@@ -191,6 +191,39 @@ bot.on('successful_payment', async (ctx) => {
   }
 });
 
+app.post('/api/notify-order-event', async (req, res) => {
+  const { orderId, eventType, title, details } = req.body;
+  if (!eventType) return res.status(400).json({ error: 'No eventType' });
+
+  const { data: setting } = await supabase
+    .from('admin_notification_settings')
+    .select('*')
+    .eq('event_key', eventType)
+    .maybeSingle();
+
+  const text = `🔔 <b>${title}</b>\nID угоди: <code>${orderId}</code>\n${details || ''}`;
+
+  try {
+    if (!setting || setting.send_telegram) {
+      await bot.telegram.sendMessage(ADMIN_ID, text, { parse_mode: 'HTML' });
+    }
+
+    if (setting?.send_email && mailer && process.env.ADMIN_EMAIL) {
+      await mailer.sendMail({
+        from: process.env.SMTP_EMAIL,
+        to: process.env.ADMIN_EMAIL,
+        subject: `[PLETYVO] ${title} (#${orderId})`,
+        text: `${title}\nID угоди: ${orderId}\n${details || ''}`
+      });
+    }
+
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Помилка сповіщення:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // 6. Запуск сервера та бота
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
