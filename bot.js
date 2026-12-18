@@ -253,6 +253,57 @@ app.post('/api/notify-order-event', async (req, res) => {
   }
 });
 
+// Команда для розсилки всім користувачам (доступна ЛИШЕ адміну)
+bot.command('broadcast', async (ctx) => {
+  if (ctx.from.id !== ADMIN_ID) return;
+
+  const text = ctx.message.text.replace('/broadcast', '').trim();
+  if (!text) {
+    return ctx.reply(
+      '❌ Напишіть текст після команди.\nПриклад:\n/broadcast Привіт! У PLETYVO нове оновлення...'
+    );
+  }
+
+  // Беремо всіх користувачів із Telegram ID з бази
+  const { data: users, error } = await supabase
+    .from('users')
+    .select('telegram_id')
+    .not('telegram_id', 'is', null);
+
+  if (error || !users?.length) {
+    return ctx.reply('Помилка завантаження користувачів або база порожня.');
+  }
+
+  await ctx.reply(`⏳ Починаю розсилку для ${users.length} користувачів...`);
+
+  let success = 0;
+  let failed = 0;
+
+  for (const u of users) {
+    try {
+      await bot.telegram.sendMessage(u.telegram_id, text, {
+        parse_mode: 'HTML',
+        ...Markup.inlineKeyboard([
+          [Markup.button.webApp('Відкрити PLETYVO', 'https://pletyvo.vercel.app')]
+        ])
+      });
+      success++;
+      // Невелика пауза (50 мс), щоб Telegram не заблокував за спам
+      await new Promise((r) => setTimeout(r, 50));
+    } catch (err) {
+      // Якщо хтось заблокував бота (помилка 403) — просто пропускаємо його
+      failed++;
+    }
+  }
+
+  await ctx.reply(
+    `✅ <b>Розсилку завершено!</b>\n\n` +
+    `Успішно надіслано: <b>${success}</b>\n` +
+    `Не вдалося (заблокували бота): <b>${failed}</b>`,
+    { parse_mode: 'HTML' }
+  );
+});
+
 // 6. Запуск сервера та бота
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
