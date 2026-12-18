@@ -7,6 +7,18 @@ const { createClient } = require('@supabase/supabase-js');
 const express = require('express');
 const cors = require('cors');
 
+const nodemailer = require('nodemailer');
+
+const mailer = process.env.SMTP_EMAIL && process.env.SMTP_PASS
+  ? nodemailer.createTransport({
+      service: 'gmail',
+      auth: {
+        user: process.env.SMTP_EMAIL,
+        pass: process.env.SMTP_PASS
+      }
+    })
+  : null;
+
 const bot = new Telegraf(process.env.BOT_TOKEN);
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
 const ADMIN_ID = Number(process.env.ADMIN_TELEGRAM_ID);
