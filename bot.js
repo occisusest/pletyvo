@@ -75,6 +75,35 @@ app.post('/api/notify-new-business', async (req, res) => {
   }
 });
 
+// Сповіщення адміну про нову скаргу на профіль
+app.post('/api/notify-profile-report', async (req, res) => {
+  const { reportId, reportedUser, reporter, reason } = req.body;
+  if (!reportedUser || !reason) {
+    return res.status(400).json({ error: 'Missing report data' });
+  }
+
+  const reportedName = reportedUser.full_name || 'Користувач';
+  const reportedTag = reportedUser.username ? `@${reportedUser.username}` : 'без @username';
+  const reporterName = reporter?.full_name || 'Користувач';
+  const reporterTag = reporter?.username ? `@${reporter.username}` : 'без @username';
+
+  const message =
+    `🚨 <b>Нова скарга на профіль!</b>\n\n` +
+    `👤 <b>На кого:</b> ${reportedName} (${reportedTag})\n` +
+    `🆔 <b>ID порушника:</b> <code>${reportedUser.id}</code>\n\n` +
+    `🕵️ <b>Від кого:</b> ${reporterName} (${reporterTag})\n` +
+    `📝 <b>Причина:</b> ${reason}\n` +
+    (reportId ? `🔖 <b>ID скарги:</b> <code>${reportId}</code>` : '');
+
+  try {
+    await bot.telegram.sendMessage(ADMIN_ID, message, { parse_mode: 'HTML' });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Помилка надсилання скарги адміну:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // 3. Обробка адмін-кнопок прямо в чаті Telegram
 bot.action(/^verify_(.+)$/, async (ctx) => {
   if (ctx.from.id !== ADMIN_ID) return ctx.answerCbQuery('Немає прав');
